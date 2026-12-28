@@ -93,6 +93,8 @@ class App : MultiDexApplication() {
 
     override fun onCreate() {
         super.onCreate()
+        // Before any activity: set later (MainActivity.setupActivity), it recreates the first activity of every start.
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
         // setup applicationContext
         appContext = applicationContext.setLanguage()
         // ensure resources are properly initialized
@@ -123,7 +125,8 @@ class App : MultiDexApplication() {
         }
 
         // Google Advertising ID for VAST IFA (blocking call - background only)
-        Thread { AdId.load(this) }.start()
+        // our builds leave it alone: Lampa takes a random number of its own then
+        if (!BuildConfig.MX_ENGINE) Thread { AdId.load(this) }.start()
 
     }
 

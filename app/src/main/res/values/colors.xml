@@ -12,4 +12,5 @@
     <color name="white_10">#1affffff</color>
     <color name="white_35">#5affffff</color>
     <color name="red">#ff5251</color>
+    <color name="mx_accent">#ff5500</color>
 </resources>

@@ -1,0 +1,42 @@
+# Сборка и проверка
+
+## Собрать приложение
+
+Нужны JDK 17 и Android SDK (платформа 34).
+
+```bash
+./gradlew :app:assemblePlayerDebug      # можно сразу поставить на устройство
+./gradlew :app:assemblePlayerRelease    # без ключа получится неподписанный APK
+```
+
+Готовые файлы: `app/build/outputs/apk/player/`. Свой ключ для подписи описывается в `app/keystore/keystore_config`: `storeFile`, `storePassword`, `keyAlias`, `keyPassword`. Приложение, подписанное другим ключом, не встанет поверх нашего: сначала удалите наше.
+
+## Проверить, что APK собран из этого кода
+
+1. Скачайте исходный код архивом и соберите `assemblePlayerRelease`. Если вы взяли код через `git clone`, сначала выполните `git remote remove origin`: адрес репозитория попадает в сборку. Готовую сборку делает и GitHub, она лежит во вкладке Actions.
+2. Сравните с выложенным APK:
+
+   ```bash
+   python movixio/compare.py Movixio-Player-1.0.5.apk app/build/outputs/apk/player/release/app-player-release-unsigned.apk
+   ```
+
+Скрипт сравнивает все файлы внутри APK, кроме подписи. Отличаться может только `assets/dexopt/baseline.profm`: это служебный файл для ускорения запуска, кода в нём нет. Выпуск 1.0.5 проверен: из 1926 файлов отличается один этот.
+
+| Версия | SHA-256 |
+| --- | --- |
+| 1.0.5 | `13015375d17074971620a29fedc8e54f7598b490a63168fdbffe045023668e96` |
+
+## Что здесь наше
+
+Всё остальное написали авторы [LAMPA для Android](https://github.com/lampa-app/LAMPA), их история коммитов сохранена.
+
+| Где | Что |
+| --- | --- |
+| `app/src/mxengine` | видеоплеер на Media3, Chromecast, звук при выключенном экране, запасной декодер |
+| `app/src/main/java/top/rootu/lampa/movixio` | загрузки, работа без интернета, связь со страницей сервера |
+| `app/src/player` | настройки приложения «Movixio Плеер» |
+| `app/src/player/assets/mx` | собранный интерфейс плеера. Его код: [movixioApp/movixio](https://github.com/movixioApp/movixio/tree/main/tools/player-ui), обновляется скриптом `movixio/ui.mjs` |
+| `app/src/mxbrand` | иконки и картинки |
+| `tools/mxvideo` | код и сборка запасного видеодекодера `libmxvideo.so` |
+
+В файлах LAMPA изменения небольшие, их видно в сравнении с `lampa-app/LAMPA`.

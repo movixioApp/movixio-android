@@ -35,7 +35,7 @@ class PlaybackService : Service() {
         return NotificationCompat.Builder(this, channelId)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.keep_connection_notification))
-            .setSmallIcon(R.drawable.lampa_icon)
+            .setSmallIcon(if (BuildConfig.MOVIXIO) R.drawable.ic_mx_play else R.drawable.lampa_icon)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setShowWhen(false)

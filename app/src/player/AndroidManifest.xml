@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Movixio Плеер: Lampa for any server with MovixioBot's video engine (src/mxengine) and downloads. The banner and the TV channel pictures keep Lampa's names, src/mxbrand has ours. -->
+    <!-- the download service and the player with the screen off keep the CPU and Wi-Fi awake while they work -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- once, after the first download: "let the app always run in the background?" (the battery saver) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Android 16+: the downloads notification may be a Live Update (status bar chip, lock screen) -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+
+    <!-- the library that reads the advertising id brings it; our builds don't read the id (App.kt) -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
+
+    <!-- allowAudioPlaybackCapture: the phone's screen recorder (and any app the user lets record the screen) gets
+         the film's sound. The app targets API 28, and Android 10+ keeps such apps' sound out of recordings unless
+         they say so here. -->
+    <application
+        android:allowAudioPlaybackCapture="true"
+        android:icon="@mipmap/ic_mx_launcher"
+        android:roundIcon="@mipmap/ic_mx_launcher_round"
+        tools:replace="android:icon,android:roundIcon">
+
+        <!-- the player's small window (picture-in-picture) resizes the activity: it must not be made again -->
+        <activity
+            android:name="top.rootu.lampa.MainActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            tools:node="merge"
+            tools:replace="android:configChanges" />
+
+        <service
+            android:name="top.rootu.lampa.movixio.MxService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name="top.rootu.lampa.movixio.MxJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- the sound with the screen off (MxSession) -->
+        <service
+            android:name="top.rootu.lampa.movixio.MxPlayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Chromecast (MxCast): the Cast framework reads its settings from this class -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="top.rootu.lampa.movixio.MxCastOptions" />
+
+        <provider
+            android:name="top.rootu.lampa.movixio.MxFileProvider"
+            android:authorities="${applicationId}.mx"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/mx_paths" />
+        </provider>
+    </application>
+</manifest>

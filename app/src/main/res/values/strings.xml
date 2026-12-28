@@ -138,4 +138,7 @@
     <string name="net_error_network_changed">Network changed</string>
     <string name="net_error_blocked_by_admin">Blocked by administrator</string>
     <string name="net_error_blocked_enrollment_check">Enrollment check pending</string>
+    <string name="mx_check_update">Check for updates</string>
+    <string name="mx_update_checking">Checking for updates…</string>
+    <string name="mx_update_none">You have the latest version</string>
 </resources>

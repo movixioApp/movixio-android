@@ -1,25 +1,65 @@
-<p align="center" style="text-align: center">
-  <img src="https://github.com/yumata/lampa/blob/main/img/logo-icon.svg" width="25%"><br/>
-</p>
-  <br/>
+<p align="center"><img src=".github/assets/banner.png" alt="Movixio" width="640"></p>
+
 <p align="center">
-  LAMPA client browser for Android and Android TV
-  <br/>
-  <br/>
-  <a href="https://github.com/lampa-app/LAMPA/issues">
-    <img src="https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat" alt="CodeFactor" />
-  </a>
-  <a href="https://github.com/lampa-app/LAMPA/actions/workflows/android.yml" rel="nofollow">
-    <img src="https://img.shields.io/github/actions/workflow/status/lampa-app/LAMPA/android.yml?logo=Github" alt="Build" />
-  </a>
-  <a href="https://github.com/lampa-app/LAMPA/tags" rel="nofollow">
-    <img alt="GitHub tag (latest SemVer pre-release)" src="https://img.shields.io/github/v/tag/lampa-app/LAMPA?include_prereleases&label=version"/>
-  </a>
-</p>
-<p align="center">
-System requirements: Android 4.1+ (API level 16+)
+  <img src="https://img.shields.io/badge/Android-5.0%2B-3ddc84" alt="Android 5.0 и новее">
+  <img src="https://img.shields.io/badge/статус-альфа-ff3b3b" alt="Статус: альфа">
 </p>
 
-### Last release links:
-- [Release page](https://github.com/lampa-app/LAMPA/releases/latest)
-- [Direct apk download link](https://github.com/lampa-app/LAMPA/releases/latest/download/app-lite-release.apk)
+# Movixio Плеер
+
+Приложение для телефонов, планшетов и телевизоров на Android. Открывает ваш сервер Movixio, Lampac или обычную Lampa, показывает видео собственным плеером и скачивает фильмы, чтобы смотреть их без интернета.
+
+*Android app for phones, tablets and TVs: opens any Movixio, Lampac or Lampa server, with a native video player and offline downloads. The interface is in Russian, Ukrainian, Belarusian and English, some system messages are in Russian only.*
+
+> [!IMPORTANT]
+> В приложении нет фильмов, и разработчики их не раздают. Что вы увидите, зависит от сервера, который вы открыли. За то, что вы смотрите и скачиваете, отвечаете вы.
+
+## Установка
+
+1. Скачайте [Movixio-Player-1.0.5.apk](https://movixio.ru/movixio/player/Movixio-Player-1.0.5.apk).
+2. Откройте файл и разрешите установку из этого источника. Play Защита может предупредить о неизвестном приложении: его нет в Google Play.
+3. На телевизоре удобнее всего открыть файл с флешки или через файловый менеджер.
+
+Нужен Android 5.0 или новее, процессор ARM или x86. О новых версиях приложение сообщает само.
+
+## Какой сервер открыть
+
+При первом запуске открывается [movixio.ru](https://movixio.ru). Чтобы открыть другой сервер, нажмите **«Ещё → Настройки → Movixio → Меню приложения → Изменить адрес Lampa»**. На телевизоре и в обычной Lampa меню приложения открывает долгое нажатие «Назад», а на телефоне ещё и круглая кнопка, которую видно в первые 15 секунд.
+
+| Сервер | Просмотр | Загрузки на телефоне |
+| --- | --- | --- |
+| [Movixio](https://github.com/movixioApp/movixio), свой или movixio.ru | да | торренты и онлайн-источники. Там, где на сервере включён вход, нужно войти |
+| Lampac | да | торренты, через TorrServer |
+| Обычная Lampa | да | торренты, через TorrServer |
+
+Если у сервера нет нашего плеера, приложение приносит свой. Оформление самой Lampa оно не меняет.
+
+## Загрузки
+
+- Работают на телефонах и планшетах, на телевизоре их нет.
+- Для торрентов нужен [TorrServer](https://github.com/YouROK/TorrServer): укажите его адрес в настройках Lampa. TorrServer с паролем тоже подходит.
+- Загрузка продолжается, когда приложение свёрнуто. Её можно остановить и продолжить, а в настройках разрешить только по Wi-Fi.
+- Скачанное открывается без интернета и тогда, когда сервер не отвечает. Приложение помнит, с какого сервера скачан каждый фильм, и показывает всё в одном списке.
+
+## Плеер
+
+- HDR10, HLG и Dolby Vision, если их поддерживает экран.
+- AC3, E-AC3, DTS и TrueHD, даже если устройство само их не умеет (Android 6 и новее).
+- Декодирует видео само устройство. Если оно не справилось, подключаются FFmpeg и dav1d.
+- «Картинка в картинке», звук при выключенном экране, Chromecast.
+- Управление с пульта на телевизоре.
+
+## Если что-то не работает
+
+Опишите это в [Issues](https://github.com/movixioApp/movixio-android/issues): модель устройства, версию Android, версию приложения и тип сервера. Адреса, пароли и имена удалите.
+
+Об уязвимости сообщайте закрыто: [SECURITY.md](SECURITY.md).
+
+## О проекте
+
+Приложение сделано на основе [LAMPA для Android](https://github.com/lampa-app/LAMPA). Код открыт, чтобы его можно было проверить: [как собрать приложение и сравнить с выпуском](BUILDING.md).
+
+- [Сборка и проверка](BUILDING.md)
+- [История изменений](CHANGELOG.md)
+- [Обработка данных](PRIVACY.md)
+- [Авторы и лицензии](NOTICE.md)

@@ -128,6 +128,11 @@ import top.rootu.lampa.helpers.hideSystemUI
 import top.rootu.lampa.helpers.isAmazonDev
 import top.rootu.lampa.helpers.isSafeForUse
 import top.rootu.lampa.helpers.isTvBox
+import top.rootu.lampa.helpers.Updater
+import top.rootu.lampa.movixio.Mx
+import top.rootu.lampa.movixio.MxPlayerHook
+import top.rootu.lampa.movixio.MxService
+import top.rootu.lampa.movixio.MxUi
 import top.rootu.lampa.models.LAMPA_CARD_KEY
 import top.rootu.lampa.models.LampaCard
 import top.rootu.lampa.net.HttpHelper
@@ -152,6 +157,7 @@ class MainActivity : BaseActivity(),
     private var browserInitComplete = false
     private var isMenuVisible = false
     private var isPlayerLaunching = false // suppress WebView pauseTimers while our external player is open
+    private var mxGrants: List<Uri> = emptyList() // MovixioBot: downloaded files the next outside player may read
     private lateinit var loaderView: LottieAnimationView
     private lateinit var resultLauncher: ActivityResultLauncher<Intent>
     private lateinit var speechLauncher: ActivityResultLauncher<Intent>
@@ -297,7 +303,8 @@ class MainActivity : BaseActivity(),
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        LAMPA_URL = appUrl
+        // MovixioBot is the app of one server: its address is built in
+        LAMPA_URL = if (BuildConfig.MOVIXIO) BuildConfig.defaultAppUrl.trimEnd('/') else appUrl
         SELECTED_PLAYER = appPlayer
         keepPlayerConnection = playerKeepConnection
 		useKodiPlaylist = kodiPlaylistEnabled
@@ -332,8 +339,12 @@ class MainActivity : BaseActivity(),
     override fun onResume() {
         super.onResume()
         endPlayerSession() // returned to foreground; player (if any) is closed
-        hideSystemUI()
-        if (!isTvBox) setupFab()
+        if (Mx.engine) MxUi.bars(this) else hideSystemUI()
+        if (Mx.enabled) {
+            MxService.ensure(this) // downloads left in work
+            MxUi.resumed(this) // a question the downloads waited to ask
+        }
+        if (!isTvBox && !BuildConfig.MOVIXIO) setupFab() // movixio's page has the menu
         // Try to initialize again when the user completed updating and
         // returned to current activity. The browser.onResume() will do nothing if
         // the initialization is proceeding or has already been completed.
@@ -356,6 +367,11 @@ class MainActivity : BaseActivity(),
     }
 
     override fun onPause() {
+        // the player's small window: the page goes on (its controls, the progress it saves)
+        if (Mx.engine && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) {
+            super.onPause()
+            return
+        }
         // Keep JS timers (and the RCH socket heartbeat) alive while our external player is open,
         // but only when the user enabled it. Home/real backgrounding still pauses as before.
         if (browserInitComplete && !(isPlayerLaunching && keepPlayerConnection))
@@ -367,6 +383,7 @@ class MainActivity : BaseActivity(),
         // A destroyed activity may linger before GC, so the weak reference alone would still hand it
         // reports. Only our own: a newer activity may already have registered itself.
         if (instance?.get() === this) instance = null
+        if (Mx.engine) MxUi.detach(this)
         PlaybackService.stop(this)
         if (browserInitComplete) {
             browser?.apply {
@@ -385,6 +402,11 @@ class MainActivity : BaseActivity(),
 
     // handle user pressed Home
     override fun onUserLeaveHint() {
+        // Home with a video playing: it goes on in a small window, so the page must not be paused
+        if (Mx.engine && MxPlayerHook.instance?.userLeaving(this) == true) {
+            super.onUserLeaveHint()
+            return
+        }
         logDebug("onUserLeaveHint() isPlayerLaunching=$isPlayerLaunching")
         // Launching our external player also triggers onUserLeaveHint (startActivity sets the
         // userLeaving flag) BEFORE onPause. Skip pausing there so the RCH socket heartbeat
@@ -392,9 +414,20 @@ class MainActivity : BaseActivity(),
         if (browserInitComplete && !(isPlayerLaunching && keepPlayerConnection))
             browser?.apply {
                 pauseTimers()
-                clearCache(true)
+                // MovixioBot keeps its HTTP cache (posters, the app): its server sets how long things live
+                if (!Mx.enabled) clearCache(true)
             }
         super.onUserLeaveHint()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (Mx.engine) MxPlayerHook.instance?.pipChanged(this, isInPictureInPictureMode)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (Mx.engine) MxPlayerHook.instance?.stopped(this)
     }
 
     // handle configuration changes (language / screen orientation)
@@ -403,7 +436,7 @@ class MainActivity : BaseActivity(),
         super.onConfigurationChanged(newConfig)
         lifecycleScope.launch {
             delay(300.milliseconds) // Small delay for configuration to settle
-            hideSystemUI()
+            if (Mx.engine) MxUi.bars(this@MainActivity) else hideSystemUI()
             showFab(true)
         }
     }
@@ -431,11 +464,19 @@ class MainActivity : BaseActivity(),
 
     override fun onBrowserInitCompleted() {
         browserInitComplete = true
-        HttpHelper.userAgent = browser?.getUserAgentString() + " lampa_client"
+        // Movixio Плеер on a TV box whose WebView passes for a phone (a touchscreen, a phone's agent): Lampa reads the
+        // agent for its TV layout and remote navigation (movixio's own server says so in its lampainit.js)
+        val agent = browser?.getUserAgentString().orEmpty()
+        val tvHint = Mx.engine && !BuildConfig.MOVIXIO && isTvBox &&
+            !Regex("android tv|googletv|google tv|smart ?tv|mibox|mitv", RegexOption.IGNORE_CASE).containsMatchIn(agent)
+        HttpHelper.userAgent = agent + (if (tvHint) " Android TV" else "") + " lampa_client"
         browser?.apply {
             setUserAgentString(HttpHelper.userAgent)
             setBackgroundColor(ContextCompat.getColor(baseContext, R.color.lampa_background))
             addJavascriptInterface(AndroidJS(this@MainActivity, this), "AndroidJS")
+            if (Mx.enabled) MxUi.attach(this@MainActivity, this) // downloads, before the first load
+            else if (Mx.engine) MxPlayerHook.instance?.attach(this@MainActivity, this) // the video engine alone
+            if (Mx.engine) MxUi.watch(this@MainActivity, this)
         }
         logDebug("onBrowserInitCompleted LAMPA_URL: $LAMPA_URL")
         if (LAMPA_URL.isEmpty()) {
@@ -443,12 +484,15 @@ class MainActivity : BaseActivity(),
             showUrlInputDialog()
         } else {
             logDebug("onBrowserInitCompleted load $LAMPA_URL")
-            browser?.loadUrl(LAMPA_URL)
+            // MovixioBot's first start goes through a page that sets Lampa's language first
+            if (!(BuildConfig.MOVIXIO && Mx.enabled && browser?.let { MxUi.firstStart(this, it) } == true)) browser?.loadUrl(LAMPA_URL)
         }
     }
 
     override fun onBrowserPageFinished(view: ViewGroup, url: String) {
         logDebug("onBrowserPageFinished url: $url")
+        if (Mx.enabled) MxUi.onPageFinished(url)
+        if (Mx.engine) MxUi.look(browser)
         // Restore Lampa settings and reload if migrate flag set
         if (migrate) {
             migrateSettings()
@@ -536,6 +580,9 @@ class MainActivity : BaseActivity(),
         ) {
             SELECTED_BROWSER = "SysView"
         }
+        // MovixioBot: the downloads need the system WebView (files served to the page, the service worker); the video
+        // engine draws under the system WebView's page (Movixio Плеер too)
+        if (Mx.engine && Helpers.isWebViewAvailable(this)) SELECTED_BROWSER = "SysView"
         when (SELECTED_BROWSER) {
             "XWalk" -> {
                 // Must call initAsync() before anything that involves the embedding
@@ -972,7 +1019,7 @@ class MainActivity : BaseActivity(),
     }
 
     private fun setupUI() {
-        hideSystemUI() // Must be invoked after setContentView!
+        if (Mx.engine) MxUi.bars(this) else hideSystemUI() // Must be invoked after setContentView!
     }
 
     override fun onXWalkInitStarted() {
@@ -1275,6 +1322,14 @@ class MainActivity : BaseActivity(),
         // Log intent data for debugging
         debugLogIntentData(TAG, intent)
         intent ?: return
+        // MovixioBot: a downloads notification opens the downloads screen
+        if (Mx.enabled && intent.getStringExtra(MxService.EXTRA_OPEN) == "downloads") {
+            intent.removeExtra(MxService.EXTRA_OPEN)
+            runVoidJsFunc(
+                "(function(){var n=0;(function go(){if(window.MovixioOpen){window.MovixioOpen('downloads')}" +
+                        "else if(n++<60){setTimeout(go,250)}})()})", ""
+            )
+        }
         // Parse intent extras
         val sid = intent.getStringExtra("id") ?: intent.getIntExtra("id", -1)
             .toString() // Change to String
@@ -1574,7 +1629,15 @@ class MainActivity : BaseActivity(),
 
         // Hide CrossWalk switcher on RuStore builds
         if (!isInstallPermissionDeclared(this))
-            menuItems.removeAt(2)
+            menuItems.removeAll { it.action == "showBrowserInputDialog" }
+        // MovixioBot: one server, one engine; updates come from that server. Movixio Плеер: any server, one engine
+        if (BuildConfig.MX_ENGINE) {
+            menuItems.removeAll { (BuildConfig.MOVIXIO && it.action == "showUrlInputDialog") || it.action == "showBrowserInputDialog" }
+            menuItems.add(
+                menuItems.size - 1,
+                MenuItem(title = getString(R.string.mx_check_update), action = "checkUpdate", icon = R.drawable.round_refresh_24)
+            )
+        }
 
         // Set up the adapter
         val adapter = ImgArrayAdapter(
@@ -1606,6 +1669,7 @@ class MainActivity : BaseActivity(),
                     }
 
                     "showBackupDialog" -> showBackupDialog()
+                    "checkUpdate" -> checkUpdate()
                     "toggleKeepConnection" -> {
                         keepPlayerConnection = !keepPlayerConnection
                         playerKeepConnection = keepPlayerConnection // persist to prefs
@@ -1960,6 +2024,8 @@ class MainActivity : BaseActivity(),
             if (appUrl != LAMPA_URL) {
                 appUrl = LAMPA_URL
                 addUrlHistory(LAMPA_URL)
+                if (Mx.engine) MxUi.moved(this)
+                if (Mx.enabled) return recreate() // the start script is tied to the address
                 browser?.loadUrl(LAMPA_URL)
                 App.toast(R.string.change_url_press_back)
             } else {
@@ -2061,6 +2127,33 @@ class MainActivity : BaseActivity(),
     // Helper function to validate URLs
     private fun isValidUrl(url: String): Boolean {
         return URL_PATTERN.matcher(url).matches()
+    }
+
+    /** The page's "app settings" (MovixioBot has no floating menu button). */
+    fun showAppMenu() = showMenuDialog()
+
+    /** The menu button off the screen now (Movixio Плеер: the engine's video starts). */
+    fun hideFab() = showFab(false)
+
+    /** The page's player opened or closed (MovixioBot): full screen and landscape while it plays. */
+    fun setPlayerFullscreen(on: Boolean) {
+        if (Mx.enabled) MxUi.setImmersive(this, on)
+    }
+
+    /** Loads the app again (MovixioBot: after the first start failed for no network). */
+    fun reloadApp() {
+        browser?.loadUrl(LAMPA_URL)
+    }
+
+    private fun checkUpdate() {
+        App.toast(R.string.mx_update_checking, false)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val found = try { Updater.check() } catch (_: Exception) { false }
+            withContext(Dispatchers.Main) {
+                if (found) startActivity(Intent(this@MainActivity, UpdateActivity::class.java))
+                else App.toast(R.string.mx_update_none, false)
+            }
+        }
     }
 
     fun appExit() {
@@ -2345,7 +2438,9 @@ class MainActivity : BaseActivity(),
 
     private fun showFab(show: Boolean = true) {
         val fab: FloatingActionButton? = findViewById(R.id.fab)
-        if (show && !isTvBox) {
+        // Movixio Плеер: not over the engine's video (the player's controls are there), nor over our own page (its settings
+        // have the menu, as movixio's)
+        if (show && !isTvBox && !BuildConfig.MOVIXIO && !(Mx.enabled && MxUi.ours(this)) && !(Mx.engine && MxPlayerHook.instance?.showing == true)) {
             fab?.show()
             lifecycleScope.launch {
                 delay(15000.milliseconds)
@@ -2449,6 +2544,8 @@ class MainActivity : BaseActivity(),
     @SuppressLint("InflateParams")
     fun runPlayer(jsonObject: JSONObject, launchPlayer: String = "", activity: String? = null) {
         try {
+            // MovixioBot: a downloaded file goes to an outside player as our content:// link
+            if (Mx.enabled) mxGrants = MxUi.externalize(this, jsonObject)
             val playActivity = activity?.takeIf { it.isNotEmpty() } ?: lampaActivity
             val videoUrl = jsonObject.optString("url").takeIf { it.isNotBlank() } ?: run {
                 App.toast(R.string.invalid_url, true)
@@ -3387,6 +3484,7 @@ class MainActivity : BaseActivity(),
                 // ...and with the timers alive, Lampa would start its screensaver mid-playback.
                 setLampaScreensaver(false)
             }
+            if (Mx.enabled) MxUi.grant(this, intent, mxGrants)
             resultLauncher.launch(intent)
         } catch (e: Exception) {
             endPlayerSession() // no player launched -> onPause won't be a player launch

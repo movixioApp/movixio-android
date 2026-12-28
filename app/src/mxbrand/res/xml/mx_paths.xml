@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- the downloads (MxStore.root), for outside players -->
+<paths>
+    <external-files-path name="mx" path="movixio/" />
+    <files-path name="mxi" path="movixio/" />
+</paths>

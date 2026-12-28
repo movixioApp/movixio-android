@@ -1,0 +1,7 @@
+*.sh text eol=lf
+gradlew text eol=lf
+*.png binary
+# they go into the APK as they are
+app/src/player/assets/** -text
+# the released APKs are built on Windows and have it so
+app/src/main/res/raw/cub_watch2 text eol=crlf

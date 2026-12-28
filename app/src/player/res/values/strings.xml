@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Movixio Плеер</string>
+    <!-- lampa://<this>/... links of the Android TV channels: the app's own id -->
+    <string name="provider_auth" translatable="false">ru.auravo.movixio.player</string>
+</resources>

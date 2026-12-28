@@ -135,4 +135,7 @@
     <string name="net_error_network_changed">Сеть изменена</string>
     <string name="net_error_blocked_by_admin">Заблокировано администратором</string>
     <string name="net_error_blocked_enrollment_check">Ожидается проверка регистрации</string>
+    <string name="mx_check_update">Проверить обновления</string>
+    <string name="mx_update_checking">Проверяем обновления…</string>
+    <string name="mx_update_none">Установлена последняя версия</string>
 </resources>

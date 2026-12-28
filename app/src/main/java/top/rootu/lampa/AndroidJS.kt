@@ -206,7 +206,9 @@ class AndroidJS(private val mainActivity: MainActivity, private val browser: Bro
     @JavascriptInterface
     @org.xwalk.core.JavascriptInterface
     fun appVersion(): String {
-        return BuildConfig.VERSION_NAME + "-" + BuildConfig.VERSION_CODE
+        // MovixioBot numbers its releases on its own; Lampa checks the LAMPA build number for what the app can do
+        val code = if (BuildConfig.lampaCode > 0) BuildConfig.lampaCode else BuildConfig.VERSION_CODE
+        return BuildConfig.VERSION_NAME + "-" + code
     }
 
     /**

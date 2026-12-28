@@ -27,8 +27,8 @@ import javax.net.ssl.SSLSocketFactory
 
 
 object Updater {
-    private const val RELEASE_LINK =
-        "https://api.github.com/repos/lampa-app/LAMPA/releases"
+    // GitHub releases API, or the same JSON from the app's own server (MovixioBot)
+    private val RELEASE_LINK = BuildConfig.updateUrl
     private var releases: Releases? = null
     private var newVersion: Release? = null
 

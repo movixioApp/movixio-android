@@ -15,6 +15,7 @@ import android.webkit.JsResult
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebView.setWebContentsDebuggingEnabled
@@ -30,6 +31,8 @@ import top.rootu.lampa.helpers.Helpers.isTelegramInstalled
 import top.rootu.lampa.helpers.Helpers.debugLog
 import top.rootu.lampa.helpers.getNetworkErrorString
 import top.rootu.lampa.helpers.isAttachedToWindowCompat
+import top.rootu.lampa.movixio.Mx
+import top.rootu.lampa.movixio.MxUi
 
 // https://developer.android.com/develop/ui/views/layout/webapps/webview#kotlin
 class SysView(override val mainActivity: MainActivity, override val viewResId: Int) : Browser {
@@ -67,7 +70,8 @@ class SysView(override val mainActivity: MainActivity, override val viewResId: I
             databaseEnabled = true
             loadWithOverviewMode = true
             useWideViewPort = true
-            cacheMode = WebSettings.LOAD_NO_CACHE
+            // MovixioBot: the normal HTTP cache (its server sets the headers); the app works offline via its service worker
+            cacheMode = if (Mx.enabled) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
             setRenderPriority(WebSettings.RenderPriority.HIGH)
             setNeedInitialFocus(false)
         }
@@ -81,6 +85,14 @@ class SysView(override val mainActivity: MainActivity, override val viewResId: I
         browser?.webViewClient = object : WebViewClientCompat() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                if (Mx.engine && view != null) MxUi.onPageStarted(view, url)
+            }
+
+            // MovixioBot: /__mx/ is the downloads on this phone (videos with ranges, pictures, subtitles) and the player
+            @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (Mx.engine) MxUi.intercept(request)?.let { return it }
+                return super.shouldInterceptRequest(view, request)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -244,6 +256,8 @@ class SysView(override val mainActivity: MainActivity, override val viewResId: I
                 request: WebResourceRequest,
                 error: WebResourceErrorCompat
             ) {
+                // MovixioBot: no URL dialog; a page that says there is no network and comes back with it
+                if (Mx.enabled && request.isForMainFrame && MxUi.onMainFrameError(view, request.url.toString())) return
                 if (WebViewFeature.isFeatureSupported(
                         WebViewFeature.WEB_RESOURCE_ERROR_GET_CODE
                     ) &&
