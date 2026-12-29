@@ -66,8 +66,12 @@ object Prefs {
 
     // Extension properties for app settings
     var Context.appUrl: String
-        get() = appPrefs.getString(APP_URL, BuildConfig.defaultAppUrl) ?: ""
+        get() = (appPrefs.getString(APP_URL, BuildConfig.defaultAppUrl) ?: "").trimEnd('/')
         set(url) = appPrefs.edit { putString(APP_URL, url) }
+
+    /** Movixio Плеер: the server was never chosen, the first start asks (movixio.ru stands in the field). */
+    val Context.mustAskUrl: Boolean
+        get() = BuildConfig.MX_ENGINE && !BuildConfig.MOVIXIO && !appPrefs.contains(APP_URL)
 
     var Context.appPlayer: String?
         get() = appPrefs.getString(APP_PLAYER, "")

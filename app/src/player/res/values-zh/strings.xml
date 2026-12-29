@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="invalid_url">请输入一个有效的网址，例如：\nhttps://movixio.ru</string>
+</resources>

@@ -1,6 +1,6 @@
 """Is an APK made from this code? Compares every file of two APKs, all but the signature.
 
-    python movixio/compare.py Movixio-Player-1.0.5.apk app/build/outputs/apk/player/release/app-player-release-unsigned.apk
+    python movixio/compare.py Movixio-Player-1.0.6.apk app/build/outputs/apk/player/release/app-player-release-unsigned.apk
 """
 import re
 import sys

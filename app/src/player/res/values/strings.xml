@@ -3,4 +3,5 @@
     <string name="app_name" translatable="false">Movixio Плеер</string>
     <!-- lampa://<this>/... links of the Android TV channels: the app's own id -->
     <string name="provider_auth" translatable="false">ru.auravo.movixio.player</string>
+    <string name="invalid_url">Enter the correct website address, for example:\nhttps://movixio.ru</string>
 </resources>

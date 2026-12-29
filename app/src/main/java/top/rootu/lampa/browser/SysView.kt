@@ -53,6 +53,7 @@ class SysView(override val mainActivity: MainActivity, override val viewResId: I
             scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
             // No Scrollbars at ALL
             isVerticalScrollBarEnabled = false
+            if (Mx.engine) overScrollMode = View.OVER_SCROLL_NEVER // Android 12+ stretched the page like jelly past its ends
             isHorizontalScrollBarEnabled = false
             isScrollContainer = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {

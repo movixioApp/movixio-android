@@ -23,8 +23,8 @@ body:
     id: version
     attributes:
       label: Версия приложения
-      description: Её видно в «Меню приложения» и в настройках Android.
-      placeholder: 1.0.5
+      description: На телефоне её видно в «Настройки → Movixio», под строкой «Меню приложения», а на любом устройстве в настройках Android.
+      placeholder: 1.0.6
     validations:
       required: true
   - type: dropdown

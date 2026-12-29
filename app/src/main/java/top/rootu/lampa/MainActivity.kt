@@ -105,6 +105,7 @@ import top.rootu.lampa.helpers.Prefs.playerKeepConnection
 import top.rootu.lampa.helpers.Prefs.kodiPlaylistEnabled
 import top.rootu.lampa.helpers.Prefs.appPrefs
 import top.rootu.lampa.helpers.Prefs.appUrl
+import top.rootu.lampa.helpers.Prefs.mustAskUrl
 import top.rootu.lampa.helpers.Prefs.bookToRemove
 import top.rootu.lampa.helpers.Prefs.clearPending
 import top.rootu.lampa.helpers.Prefs.contToRemove
@@ -479,7 +480,7 @@ class MainActivity : BaseActivity(),
             if (Mx.engine) MxUi.watch(this@MainActivity, this)
         }
         logDebug("onBrowserInitCompleted LAMPA_URL: $LAMPA_URL")
-        if (LAMPA_URL.isEmpty()) {
+        if (LAMPA_URL.isEmpty() || mustAskUrl) {
             logDebug("onBrowserInitCompleted showUrlInputDialog")
             showUrlInputDialog()
         } else {
@@ -1903,6 +1904,7 @@ class MainActivity : BaseActivity(),
             setPositiveButton(R.string.save) { _, _ -> handleSaveButtonClick(input) }
             setNegativeButton(R.string.cancel) { di, _ -> handleCancelButtonClick(di) }
             setNeutralButton(R.string.migrate) { _, _ -> } // Override later
+            if (mustAskUrl) setCancelable(false) // nothing is open behind it yet
         }
 
         // Show the dialog
@@ -1939,7 +1941,7 @@ class MainActivity : BaseActivity(),
         inputManager: InputMethodManager
     ) {
         input?.apply {
-            setText(LAMPA_URL.ifEmpty { "http://lampa.mx" })
+            setText(LAMPA_URL.ifEmpty { BuildConfig.defaultAppUrl.ifEmpty { "http://lampa.mx" } })
             if (msg.isNotEmpty()) {
                 tilt?.isErrorEnabled = true
                 tilt?.error = msg
@@ -2018,10 +2020,14 @@ class MainActivity : BaseActivity(),
 
     // Helper function to handle the save button click
     private fun handleSaveButtonClick(input: AutoCompleteTV?) {
-        LAMPA_URL = input?.text.toString()
+        LAMPA_URL = input?.text.toString().trim().trimEnd('/') // (the loaded page is compared with it without the slash)
         if (isValidUrl(LAMPA_URL)) {
             Log.d(TAG, "URL '$LAMPA_URL' is valid")
-            if (appUrl != LAMPA_URL) {
+            if (appUrl == LAMPA_URL && mustAskUrl) { // the first start, the address left as it stood
+                appUrl = LAMPA_URL
+                addUrlHistory(LAMPA_URL)
+                browser?.loadUrl(LAMPA_URL)
+            } else if (appUrl != LAMPA_URL) {
                 appUrl = LAMPA_URL
                 addUrlHistory(LAMPA_URL)
                 if (Mx.engine) MxUi.moved(this)
@@ -2042,7 +2048,7 @@ class MainActivity : BaseActivity(),
     // Helper function to handle the cancel button click
     private fun handleCancelButtonClick(dialog: DialogInterface) {
         dialog.cancel()
-        if (LAMPA_URL.isEmpty() && appUrl.isEmpty()) {
+        if (LAMPA_URL.isEmpty() && appUrl.isEmpty() || mustAskUrl) {
             appExit()
         } else {
             LAMPA_URL = appUrl
@@ -2118,7 +2124,11 @@ class MainActivity : BaseActivity(),
                         val input = dialog.findViewById<AutoCompleteTV>(R.id.etLampaUrl)
                         handleSaveButtonClick(input)
                         dialog.dismiss()
-                    } else App.toast(R.string.settings_migrate_fail)
+                    } else {
+                        // the backup lies in the shared storage: once access is given, the next press reads it
+                        PermHelpers.verifyStoragePermissions(this@MainActivity)
+                        App.toast(R.string.settings_migrate_fail)
+                    }
                 }
             }
         }
