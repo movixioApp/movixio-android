@@ -145,8 +145,8 @@ android {
         player {
             applicationId "ru.auravo.movixio.player"
             minSdk 21 // Media3 and the Cast framework
-            versionCode 7
-            versionName "1.0.6"
+            versionCode 8
+            versionName "1.0.7"
             buildConfigField "int", "lampaCode", "611" // as movixio: the LAMPA build it is made from
             buildConfigField "boolean", "enableUpdate", "true"
             buildConfigField "String", "defaultAppUrl", "\"https://movixio.ru\""

@@ -129,7 +129,12 @@ internal object MxSession {
         if (!on) wake?.release()
         try {
             if (on) ContextCompat.startForegroundService(c, Intent(c, MxPlayService::class.java))
-            else c.stopService(Intent(c, MxPlayService::class.java))
+            // Asked for and not there yet: Android closes an app whose service is stopped before it has shown its
+            // notification. That one goes by itself (onStartCommand).
+            else if (MxPlayService.shown) {
+                MxPlayService.shown = false
+                c.stopService(Intent(c, MxPlayService::class.java))
+            }
         } catch (e: Exception) {
             Log.w(TAG, "service", e)
         }
@@ -263,9 +268,29 @@ internal object MxSession {
 class MxPlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        startForeground(MxSession.NOTE, MxSession.note(this)) // first of all: Android waits for it
+        shown = true
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        MxSession.command(intent?.action)
         startForeground(MxSession.NOTE, MxSession.note(this))
+        MxSession.command(intent?.action)
+        if (!MxSession.away) { // the viewer was back before the service was there
+            shown = false
+            stopSelf()
+        }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        shown = false
+        super.onDestroy()
+    }
+
+    companion object {
+        /** its notification is there: it may be stopped (main thread) */
+        internal var shown = false
     }
 }
