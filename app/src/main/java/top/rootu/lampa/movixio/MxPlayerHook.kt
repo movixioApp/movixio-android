@@ -1,5 +1,6 @@
 package top.rootu.lampa.movixio
 
+import android.os.Bundle
 import top.rootu.lampa.MainActivity
 import top.rootu.lampa.browser.Browser
 
@@ -22,6 +23,12 @@ interface MxPlayerHook {
 
     /** The activity is no longer seen (a small window closed, or the app left without one): the video stops. */
     fun stopped(a: MainActivity)
+
+    /** The system may take the app from memory while nobody sees it: whether the player was open is written down... */
+    fun keep(out: Bundle)
+
+    /** ...and read when the app is made anew: the page opens it again (MovixioVideo.revived). */
+    fun kept(saved: Bundle?)
 
     /** The page's player plays through the engine now (its video is under the page). */
     val showing: Boolean

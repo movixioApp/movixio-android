@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -209,7 +210,7 @@ object MxUi {
         }
         told = null // a new page knows nothing yet
         if (!BuildConfig.MOVIXIO) {
-            setImmersive(a, film) // movixio's page says it itself
+            if (!turns) setImmersive(a, film) // our player says it itself
             if (under) a.hideFab() // our layout has the app's menu in its settings
         }
         bars(a)
@@ -275,6 +276,97 @@ object MxUi {
         if (Mx.enabled && !a.isTvBox) a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
+    private var turns = false // the page asks for the turn itself
+    private var curtain: View? = null
+    private var act = 0 // the latest turn
+
+    /**
+     * The page opens its player (its first screen), or has left it. The phone turns behind a curtain as dark as the page:
+     * Android's turning picture and the page being laid out anew for the other shape are not seen, only one of them
+     * fading into the other.
+     */
+    fun turn(a: MainActivity, on: Boolean) {
+        turns = true
+        main.removeCallbacks(off)
+        current = WeakReference(a)
+        if (on == immersive || a.isFinishing || a.isDestroyed) return
+        immersive = on
+        if (a.isTvBox) return bars(a)
+        val mine = ++act
+        val c = curtain?.takeIf { it.context === a } ?: View(a).also {
+            it.setBackgroundColor(BAR)
+            it.alpha = 0f
+            a.findViewById<ViewGroup>(android.R.id.content).addView(it, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            curtain = it
+        }
+        c.isClickable = true // nothing under it is pressed meanwhile
+        main.postDelayed({ if (mine == act) open(c) }, 3000) // whatever happens, the page is seen again
+        // leaving the player: the page lies on its side under it, that is not to be seen
+        c.animate().alpha(1f).setDuration(if (on) 140 else 50).withEndAction {
+            if (mine != act) return@withEndAction
+            rotation(a, WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT)
+            bars(a)
+            a.requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            shaped(c, on) {
+                if (mine == act) drawn {
+                    if (mine == act) open(c)
+                    if (mine == act && !on) rotation(a, WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE)
+                }
+            }
+        }.start()
+    }
+
+    private fun open(c: View) {
+        c.isClickable = false
+        c.animate().alpha(0f).setDuration(220).withEndAction {
+            (c.parent as? ViewGroup)?.removeView(c)
+            if (curtain === c) curtain = null
+        }.start()
+    }
+
+    private fun rotation(a: MainActivity, how: Int) {
+        a.window.attributes = a.window.attributes.apply { rotationAnimation = how }
+    }
+
+    /** then(): the window is wide (tall), or it stays as it is: a phone held on its side, two apps on the screen. */
+    private fun shaped(c: View, wide: Boolean, then: () -> Unit) {
+        var over = false
+        val done = Runnable {
+            if (!over) {
+                over = true
+                then()
+            }
+        }
+        if ((c.width > c.height) == wide) {
+            main.postDelayed(done, 60)
+            return
+        }
+        c.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                if (!over && (r - l > b - t) != wide) return
+                v.removeOnLayoutChangeListener(this)
+                done.run()
+            }
+        })
+        main.postDelayed(done, 700)
+    }
+
+    /** then(): the page has drawn itself at its present size. */
+    private fun drawn(then: () -> Unit) {
+        val web = page?.get()?.takeIf { !it.isDestroyed }?.getView() as? WebView
+        if (web == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            main.postDelayed(then, 250)
+            return
+        }
+        web.evaluateJavascript("0") { // its scripts have heard of the new size
+            web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                override fun onComplete(id: Long) {
+                    main.postDelayed(then, 32)
+                }
+            })
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------ the page
 
     /** Before the first page load: the bridge, the start script, the service worker's way to /__mx/. */
@@ -331,6 +423,19 @@ object MxUi {
         }
     }
 
+    private var goneAt = 0L
+
+    /** The page's process is no more: the activity is made anew with a new page, and what played goes on (MxPlayer.kept).
+     *  A page that dies again at once is left to the system. */
+    fun pageGone(a: MainActivity, crashed: Boolean): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (goneAt > 0 && now - goneAt < 15_000) return false
+        goneAt = now
+        Log.w(Mx.TAG, "the page's process is gone, crashed: $crashed")
+        a.recreate()
+        return true
+    }
+
     /** Without a network a Lampa that has no offline start of its own opens from what the browser keeps of it. */
     private fun cache(b: Browser) {
         (b.getView() as? WebView)?.settings?.cacheMode = if (MxNet.online) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
@@ -364,6 +469,8 @@ object MxUi {
     /** No start script in this WebView: as early as we can. */
     fun onPageStarted(view: WebView, url: String?) {
         Mx.landed(url)
+        turns = false
+        if (immersive) main.postDelayed(off, 700) // it was left in its player
         val a = current?.get() ?: return
         if (Mx.enabled && docStartView?.get() !== view && Mx.isOurs(url?.let(Uri::parse))) view.evaluateJavascript(startScript(a), null)
     }

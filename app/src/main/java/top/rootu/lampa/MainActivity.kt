@@ -317,6 +317,7 @@ class MainActivity : BaseActivity(),
         }
         instance = java.lang.ref.WeakReference(this)
 
+        if (Mx.engine) MxPlayerHook.instance?.kept(savedInstanceState)
         setupActivity()
         setupBrowser()
         setupUI()
@@ -424,6 +425,11 @@ class MainActivity : BaseActivity(),
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (Mx.engine) MxPlayerHook.instance?.pipChanged(this, isInPictureInPictureMode)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (Mx.engine) MxPlayerHook.instance?.keep(outState)
     }
 
     override fun onStop() {

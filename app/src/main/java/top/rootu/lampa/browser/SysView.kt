@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -95,6 +96,11 @@ class SysView(override val mainActivity: MainActivity, override val viewResId: I
                 if (Mx.engine) MxUi.intercept(request)?.let { return it }
                 return super.shouldInterceptRequest(view, request)
             }
+
+            // MovixioBot: the system took the page's process (the phone slept, memory was short): the app without this closes
+            @RequiresApi(Build.VERSION_CODES.O)
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean =
+                Mx.engine && MxUi.pageGone(mainActivity, detail.didCrash()) || super.onRenderProcessGone(view, detail)
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)

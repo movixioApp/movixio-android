@@ -16,7 +16,7 @@
 
 ## Установка
 
-1. Скачайте [Movixio-Player-1.0.7.apk](https://movixio.ru/movixio/player/Movixio-Player-1.0.7.apk).
+1. Скачайте [Movixio-Player-1.0.8.apk](https://movixio.ru/movixio/player/Movixio-Player-1.0.8.apk).
 2. Откройте файл и разрешите установку из этого источника. Play Защита может предупредить о неизвестном приложении: его нет в Google Play.
 3. На телевизоре удобнее всего открыть файл с флешки или через файловый менеджер.
 

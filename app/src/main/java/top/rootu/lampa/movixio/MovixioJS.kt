@@ -92,4 +92,10 @@ class MovixioJS(private val activity: MainActivity) {
     fun immersive(on: Boolean) {
         activity.runOnUiThread { activity.setPlayerFullscreen(on) }
     }
+
+    /** The same, asked at the very press and at the very close: the phone turns out of sight (player-ui, lampa/stage.ts). */
+    @JavascriptInterface
+    fun turn(on: Boolean) {
+        activity.runOnUiThread { MxUi.turn(activity, on) }
+    }
 }

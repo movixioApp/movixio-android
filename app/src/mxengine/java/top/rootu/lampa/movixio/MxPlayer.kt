@@ -1,6 +1,8 @@
 package top.rootu.lampa.movixio
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
@@ -10,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.graphics.drawable.Drawable
@@ -17,13 +20,17 @@ import android.graphics.drawable.Icon
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import android.util.Rational
 import android.view.Gravity
+import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -49,7 +56,7 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.container.NalUnitUtil
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.MxHttp
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -57,6 +64,7 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import org.json.JSONArray
 import org.json.JSONObject
 import top.rootu.lampa.MainActivity
@@ -66,6 +74,7 @@ import top.rootu.lampa.helpers.isTvBox
 import top.rootu.lampa.net.HttpHelper
 import java.io.File
 import java.lang.ref.WeakReference
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -90,6 +99,7 @@ object MxPlayer : MxPlayerHook {
     private var box: FrameLayout? = null
     private var surface: SurfaceView? = null
     private var player: ExoPlayer? = null
+    private var load: Load? = null
     private var receiver: BroadcastReceiver? = null
     private var webBackground: Drawable? = null // the WebView's own (layout) background, away while the video shows
     private var webBare = false
@@ -98,6 +108,8 @@ object MxPlayer : MxPlayerHook {
     private var url = ""
     private var asHls = false    // tried again as HLS: the link had no .m3u8 and the container was not recognized
     private var fit = "default"
+    private var partW = 1f       // the share of the frame that is picture: the rest is black bars of the file (peek)
+    private var partH = 1f
     private var vw = 0
     private var vh = 0
     private var par = 1f
@@ -137,8 +149,21 @@ object MxPlayer : MxPlayerHook {
             }
             ContextCompat.registerReceiver(a.applicationContext, r, IntentFilter(ACTION_PIP), ContextCompat.RECEIVER_NOT_EXPORTED)
             receiver = r
+            MxNet.listen { main.post { if (MxNet.online) doubt() } }
         }
     }
+
+    override fun keep(out: Bundle) = out.putBoolean(OPEN, session != 0 || revived)
+
+    override fun kept(saved: Bundle?) {
+        revived = saved?.getBoolean(OPEN) == true
+    }
+
+    private const val OPEN = "mx_player_open"
+    @Volatile
+    private var revived = false
+
+    internal fun wasOpen(): Boolean = revived.also { revived = false }
 
     override fun detach(a: MainActivity) {
         if (act?.get() !== a) return
@@ -147,10 +172,13 @@ object MxPlayer : MxPlayerHook {
         main.removeCallbacks(closeLater)
         main.removeCallbacks(again)
         session = 0
+        dropSpare()
         MxSession.closeNow()
         player?.release()
         player = null
         renderers = null
+        httpFactory = null
+        load = null
         box = null
         surface = null
         browser = null
@@ -177,6 +205,8 @@ object MxPlayer : MxPlayerHook {
      */
     override fun stopped(a: MainActivity) {
         seen = false
+        leftAt = SystemClock.elapsedRealtime()
+        dropSpare(if (spare?.next == true) "gone" else "no")
         val p = player ?: return
         if (session == 0) return
         if (!p.playWhenReady || a.isTvBox || !screenOff(a)) {
@@ -196,6 +226,28 @@ object MxPlayer : MxPlayerHook {
     private fun started() {
         seen = true
         MxSession.background(false)
+        if (leftAt > 0 && SystemClock.elapsedRealtime() - leftAt > SLEPT_MS) doubt()
+        leftAt = 0
+    }
+
+    private val TORRENT = Regex("[?&]link=[0-9a-fA-F]{40}")
+    private const val SLEPT_MS = 15_000L
+    private var leftAt = 0L      // when the activity was last seen
+    private var doubtAt = 0L
+
+    /**
+     * The phone has slept or the network is another one: the connections may be dead without the player's knowing. The
+     * reader takes new ones (MxHttp), and a start put off after an error is made now.
+     */
+    private fun doubt() {
+        if (session == 0) return
+        doubtAt = SystemClock.elapsedRealtime()
+        httpFactory?.doubt()
+        tries = 0
+        if (player?.playerError != null) {
+            main.removeCallbacks(again)
+            main.post(again)
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ the page's calls
@@ -203,6 +255,9 @@ object MxPlayer : MxPlayerHook {
     internal fun open(o: JSONObject) {
         val a = act?.get() ?: return
         main.removeCallbacks(closeLater)
+        val next = spare
+        if (next != null && next.id == o.optInt("take")) return take(a, next, o)
+        dropSpare()
         session = o.optInt("id")
         val given = o.optString("url")
         url = local(a, given)
@@ -223,19 +278,18 @@ object MxPlayer : MxPlayerHook {
         vh = 0
         par = 1f
         fit = o.optString("fit").ifEmpty { "default" }
+        part(o.optJSONObject("part"))
         show(a)
         // FFmpeg drew on this surface by hand: the phone's decoder can't have it any more
         if (decoder == MxFfmpegVideo.NAME) freshSurface(a)
         decoder = ""
-        val p = player ?: create(a)
-        val lang = o.optString("lang")
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-            .setPreferredAudioLanguage(lang.ifEmpty { null })
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true) // subtitles only when asked for
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
-            .clearOverrides()
-            .build()
-        headers(o)
+        val p = player ?: create(a).let { e ->
+            surface?.let { e.p.setVideoSurfaceView(it) }
+            own(e)
+            e.p
+        }
+        choose(p, o)
+        httpFactory?.let { headers(it, o) }
         p.setMediaItem(item(url, o.optString("type")), (o.optDouble("start", 0.0) * 1000).toLong())
         p.volume = o.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
         p.setPlaybackSpeed(o.optDouble("rate", 1.0).toFloat().coerceIn(0.25f, 4f))
@@ -264,15 +318,100 @@ object MxPlayer : MxPlayerHook {
         }
     }
 
+    // ------------------------------------------------------------------------------------------------ bars of the file
+
+    private const val ROWS = 270
+    private const val COLS = 160
+    private val eyes by lazy { Handler(HandlerThread("MxEyes").also { it.start() }.looper) }
+    private var growing: ValueAnimator? = null
+
+    private fun part(o: JSONObject?) {
+        growing?.cancel()
+        partW = (o?.optDouble("w", 1.0) ?: 1.0).toFloat().coerceIn(0.4f, 1f)
+        partH = (o?.optDouble("h", 1.0) ?: 1.0).toFloat().coerceIn(0.4f, 1f)
+    }
+
+    internal fun part(id: Int, w: Float, h: Float, smooth: Boolean) {
+        main.post {
+            if (id != session || (w == partW && h == partH && growing == null)) return@post
+            growing?.cancel()
+            growing = null
+            val w0 = partW
+            val h0 = partH
+            val w1 = w.coerceIn(0.4f, 1f)
+            val h1 = h.coerceIn(0.4f, 1f)
+            // older systems move a SurfaceView a frame behind the page
+            if (!smooth || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                partW = w1
+                partH = h1
+                return@post layout()
+            }
+            growing = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 400
+                addUpdateListener {
+                    val k = it.animatedValue as Float
+                    partW = w0 + (w1 - w0) * k
+                    partH = h0 + (h1 - h0) * k
+                    layout()
+                }
+                start()
+            }
+        }
+    }
+
+    /** How bright the rows and columns of the picture are, for the page to find the bars (player-ui's lampa/bars.ts). */
+    internal fun peek(id: Int) {
+        main.post {
+            val sv = surface
+            if (id != session || sv == null || !seen || !sv.holder.surface.isValid || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return@post
+            val b = Bitmap.createBitmap(COLS, ROWS, Bitmap.Config.ARGB_8888)
+            try {
+                PixelCopy.request(sv, b, { r ->
+                    if (r != PixelCopy.SUCCESS) {
+                        Log.i(TAG, "peek: $r")
+                        return@request
+                    }
+                    val px = IntArray(COLS * ROWS)
+                    b.getPixels(px, 0, COLS, 0, 0, COLS, ROWS)
+                    b.recycle()
+                    val rows = light(ROWS, COLS) { i, j -> px[i * COLS + j] }
+                    val cols = light(COLS, ROWS) { i, j -> px[j * COLS + i] }
+                    main.post { if (id == session) send("peek", JSONObject().put("rows", rows).put("cols", cols)) }
+                }, eyes)
+            } catch (e: IllegalArgumentException) { // the surface has just gone
+                Log.i(TAG, "peek", e)
+            }
+        }
+    }
+
+    /** The fourth brightest point of each line: three stray ones are noise. */
+    private inline fun light(n: Int, m: Int, at: (Int, Int) -> Int): String {
+        val out = ByteArray(n)
+        val best = IntArray(4)
+        for (i in 0 until n) {
+            best.fill(0)
+            for (j in 0 until m) {
+                val c = at(i, j)
+                val x = maxOf((c shr 16) and 255, (c shr 8) and 255, c and 255)
+                if (x > best[0]) {
+                    best[0] = x
+                    best.sort()
+                }
+            }
+            out[i] = best[0].toByte()
+        }
+        return Base64.encodeToString(out, Base64.NO_WRAP)
+    }
+
     internal fun fit(id: Int, mode: String) {
         main.post { if (id == session) { fit = mode; layout() } }
     }
 
     internal fun audio(id: Int, g: Int, i: Int) {
         main.post {
-            val p = player
+            val p = if (id == session) player else spare?.takeIf { it.id == id }?.p
             val group = p?.currentTracks?.groups?.getOrNull(g)
-            if (id != session || p == null || group == null || group.type != C.TRACK_TYPE_AUDIO) return@post
+            if (p == null || group == null || group.type != C.TRACK_TYPE_AUDIO) return@post
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                 .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i))
                 .build()
@@ -305,6 +444,7 @@ object MxPlayer : MxPlayerHook {
 
     private val closeLater = Runnable {
         session = 0
+        dropSpare()
         main.removeCallbacks(tick)
         main.removeCallbacks(again)
         MxSession.close()
@@ -331,6 +471,7 @@ object MxPlayer : MxPlayerHook {
         o.put("dv", decodes(MimeTypes.VIDEO_DOLBY_VISION))
         o.put("av1", decodes(MimeTypes.VIDEO_AV1))
         o.put("pip", canPip())
+        o.put("next", true) // the next episode waits ready beside the playing one (spare)
         o.put("local", Mx.enabled) // movixio's downloads on the phone (/__mx/file/...) play here too
         return o.toString()
     }
@@ -350,7 +491,45 @@ object MxPlayer : MxPlayerHook {
     private var ffmpegNamed = false
     private var renderers: MxRenderers? = null
 
-    private fun create(a: Context): ExoPlayer {
+    /** ExoPlayer with what belongs to it alone. */
+    private class Engine(val p: ExoPlayer, val r: MxRenderers, val http: MxHttp.Factory, val load: Load)
+
+    /**
+     * [short]: two videos load at once, neither runs far ahead (the memory and the network are for both).
+     * [far]: the next episode, so much of it (µs) and no more than [most] bytes; [hold]: what plays has too little ahead,
+     * the network is for that one now.
+     */
+    private class Load : DefaultLoadControl(
+        DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE), DEFAULT_MIN_BUFFER_MS, DEFAULT_MAX_BUFFER_MS,
+        DEFAULT_BUFFER_FOR_PLAYBACK_MS, DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS, DEFAULT_TARGET_BUFFER_BYTES,
+        DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS,
+        // what has been shown is kept from the last key frame on: a new decoder starts there without loading again
+        0, true,
+    ) {
+        @Volatile
+        var short = false
+        @Volatile
+        var far = 0L
+        @Volatile
+        var most = 0L
+        @Volatile
+        var hold = false
+
+        override fun shouldContinueLoading(playbackPositionUs: Long, bufferedDurationUs: Long, playbackSpeed: Float): Boolean =
+            if (far > 0) !hold && bufferedDurationUs < far && allocator.totalBytesAllocated < most
+            else super.shouldContinueLoading(playbackPositionUs, bufferedDurationUs, playbackSpeed) && !(short && bufferedDurationUs > 12_000_000)
+    }
+
+    /** This one plays from now on. */
+    private fun own(e: Engine) {
+        player = e.p
+        renderers = e.r
+        httpFactory = e.http
+        load = e.load
+        e.p.addListener(listener)
+    }
+
+    private fun create(a: Context): Engine {
         if (!ffmpegNamed) {
             ffmpegNamed = true
             // our copy of FFmpeg (16 KB aligned, see build.gradle): named before Media3 first loads it
@@ -360,14 +539,10 @@ object MxPlayer : MxPlayerHook {
                 Log.w(TAG, "ffmpeg name", e)
             }
         }
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(HttpHelper.userAgent ?: "MovixioBot")
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
-        httpFactory = http
+        val http = MxHttp.Factory(10_000, 30_000)
+        http.setUserAgent(HttpHelper.userAgent ?: "MovixioBot")
         val r = MxRenderers(a)
-        renderers = r
+        val store = Load()
         // for the sound FFmpeg first: it decodes every common film sound (AAC, AC3, E-AC3, DTS, TrueHD, FLAC, Opus...), and a
         // playlist's tracks of one name (AAC + AC3 + E-AC3) go to one renderer together, which then has to play them
         // all; what FFmpeg lacks still goes to the phone's own decoders
@@ -375,8 +550,7 @@ object MxPlayer : MxPlayerHook {
             .setEnableDecoderFallback(true)
         val p = ExoPlayer.Builder(a, r)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(a, http)))
-            // what has been shown is kept from the last key frame on: a new decoder starts there without loading again
-            .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(0, true).build())
+            .setLoadControl(store)
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 true,
@@ -384,27 +558,36 @@ object MxPlayer : MxPlayerHook {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK) // with the screen off the processor and Wi-Fi sleep otherwise
             .build()
-        p.addListener(listener)
         p.addAnalyticsListener(object : AnalyticsListener {
             override fun onVideoDecoderInitialized(e: AnalyticsListener.EventTime, name: String, atMs: Long, tookMs: Long) {
+                if (player !== p) {
+                    spare?.takeIf { it.p === p }?.decoder = name
+                    return
+                }
                 decoder = name
                 send("decoder", JSONObject().put("name", name))
             }
 
             override fun onRenderedFirstFrame(e: AnalyticsListener.EventTime, output: Any, atMs: Long) {
-                Log.i(TAG, "picture at ${e.currentPlaybackPositionMs}, $decoder")
+                Log.i(TAG, "picture at ${e.currentPlaybackPositionMs}, ${if (player === p) decoder else "beside"}")
             }
         })
-        surface?.let { p.setVideoSurfaceView(it) }
-        player = p
-        return p
+        return Engine(p, r, http, store)
     }
 
-    private var httpFactory: DefaultHttpDataSource.Factory? = null
+    private fun choose(p: ExoPlayer, o: JSONObject) {
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguage(o.optString("lang").ifEmpty { null })
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true) // subtitles only when asked for
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+            .clearOverrides()
+            .build()
+    }
+
+    private var httpFactory: MxHttp.Factory? = null
 
     /** What the browser sends (its page as Referer), and the source's own headers when Lampa has them (as for an outside player). */
-    private fun headers(o: JSONObject) {
-        val f = httpFactory ?: return
+    private fun headers(f: MxHttp.Factory, o: JSONObject) {
         val props = HashMap<String, String>()
         var ua: String? = null
         o.optJSONObject("headers")?.let { h ->
@@ -436,10 +619,10 @@ object MxPlayer : MxPlayerHook {
         return if (f.isFile) Uri.fromFile(f).toString() else u
     }
 
-    private fun item(u: String, type: String): MediaItem {
+    private fun item(u: String, type: String, hls: Boolean = asHls): MediaItem {
         val b = MediaItem.Builder().setUri(u)
         when {
-            type == "hls" || asHls || Regex("\\.m3u8", RegexOption.IGNORE_CASE).containsMatchIn(u) -> b.setMimeType(MimeTypes.APPLICATION_M3U8)
+            type == "hls" || hls || Regex("\\.m3u8", RegexOption.IGNORE_CASE).containsMatchIn(u) -> b.setMimeType(MimeTypes.APPLICATION_M3U8)
             type == "dash" || Regex("\\.mpd([?#]|$)", RegexOption.IGNORE_CASE).containsMatchIn(u) -> b.setMimeType(MimeTypes.APPLICATION_MPD)
         }
         return b.build()
@@ -476,11 +659,16 @@ object MxPlayer : MxPlayerHook {
     private fun freshSurface(a: Context) {
         val b = box ?: return
         surface?.let { b.removeView(it) }
-        val sv = SurfaceView(a)
+        val sv = layer(a)
         b.addView(sv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         sv.keepScreenOn = player?.isPlaying == true
         surface = sv
         player?.setVideoSurfaceView(sv)
+        layout()
+    }
+
+    private fun layer(a: Context): SurfaceView {
+        val sv = SurfaceView(a)
         sv.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) = Unit
             override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, hgt: Int) = Unit
@@ -498,7 +686,7 @@ object MxPlayer : MxPlayerHook {
                 }
             }
         })
-        layout()
+        return sv
     }
 
     /** The same place anew, a millisecond aside: ExoPlayer passes over a jump to exactly where it stands. */
@@ -507,6 +695,257 @@ object MxPlayer : MxPlayerHook {
         quiet = true
         p.seekTo(if (at > 0) at - 1 else 1)
         quiet = false
+    }
+
+    // ------------------------------------------------------------------------------------------------ another one beside it
+
+    /**
+     * Another quality, release or source of what plays, loaded out of sight and without sound while the video goes on
+     * (player-ui's handover.ts asks). It has a player and a surface of its own, two pixels large, so its first picture
+     * is decoded and drawn beforehand; it waits a little ahead for the one that plays to come to its second. Then the
+     * page changes the video, and [take] puts this one in the other's place.
+     *
+     * [next]: the next episode instead. It stands at its own second and stores two minutes, for as long as it takes. A TV
+     * box often has one decoder: there it has no surface ([sv]) and no picture yet, only the data; the decoder comes to
+     * it from the other one. The same on a phone that gives no second decoder.
+     */
+    private class Spare(val id: Int, val url: String, val e: Engine, var sv: SurfaceView?, val next: Boolean) {
+        val p get() = e.p
+        val born = SystemClock.elapsedRealtime()
+        var decoder = ""
+        var hls = false
+        var lead = 1_500L    // how far ahead it is put, ms
+        var able = 0L        // since when it could play
+        var told = 0L        // when the page heard that it is ready
+        var tracksSaid = false
+        var ear: Player.Listener? = null
+    }
+
+    private var spare: Spare? = null
+
+    internal fun spare(o: JSONObject) {
+        dropSpare("gone")
+        val id = o.optInt("id")
+        val a = act?.get()
+        val b = box
+        val old = player
+        val given = o.optString("url")
+        val u = if (a == null) given else local(a, given)
+        val web = u != given || given.startsWith("http://", true) || given.startsWith("https://", true)
+        val next = o.optBoolean("next")
+        // a TV box: often one decoder, and the second takes it from the first
+        if (a == null || b == null || old == null || session == 0 || !ready || !seen || !web || (a.isTvBox && !next) || old.isCurrentMediaItemLive || !roomy(a)) {
+            tell(id, "no")
+            return
+        }
+        val heap = Runtime.getRuntime().let { (it.maxMemory() - it.totalMemory() + it.freeMemory()) / 2 }
+        if (next && heap < 16_000_000) return tell(id, "no")
+        val blind = next && (a.isTvBox || o.optBoolean("blind")) // (asked so by a test)
+        val e = create(a)
+        val sv = if (blind) null else layer(a).also { b.addView(it, FrameLayout.LayoutParams(2, 2, Gravity.BOTTOM or Gravity.START)) }
+        val s = Spare(id, u, e, sv, next)
+        spare = s
+        if (next) {
+            e.load.most = minOf(heap, if (blind) 48_000_000L else 100_000_000L)
+            e.load.far = (o.optDouble("store", 120.0) * 1_000_000).toLong()
+        } else {
+            load?.short = true
+            e.load.short = true
+        }
+        val start = (o.optDouble("at", 0.0) * 1000).toLong().coerceAtLeast(0L)
+        val type = o.optString("type")
+        val ear = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                if (spare !== s || tracks.isEmpty) return
+                // no decoder for its picture: the page has other ways for such a file
+                if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) return dropSpare("no")
+                if (s.tracksSaid) return
+                s.tracksSaid = true
+                tell(id, "tracks", tracks(tracks))
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (spare !== s) return
+                val unknown = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                if (unknown && !s.hls) {
+                    s.hls = true
+                    s.p.setMediaItem(item(u, "hls"), if (next) start else old.currentPosition)
+                    s.p.prepare()
+                    return
+                }
+                Log.w(TAG, "beside: ${error.errorCodeName}", error)
+                if (next && s.sv != null && error.errorCode in 4000..4999) {
+                    val lone = s.sv
+                    s.sv = null
+                    picture(s.p, false)
+                    s.p.clearVideoSurface()
+                    s.p.prepare()
+                    main.post { (lone?.parent as? ViewGroup)?.removeView(lone) }
+                    return
+                }
+                // the link gives nothing: what plays plays on; a second decoder the phone has no room for: one at a time
+                dropSpare(if (error.errorCode < 4000) "bad" else "no")
+            }
+        }
+        s.ear = ear
+        s.p.addListener(ear)
+        choose(s.p, o)
+        if (blind) picture(s.p, false)
+        headers(e.http, o)
+        sv?.let { s.p.setVideoSurfaceView(it) }
+        s.p.volume = 0f
+        s.p.playWhenReady = false
+        s.p.setMediaItem(item(u, type, false), if (next) start else old.currentPosition + if (old.isPlaying) s.lead else 0)
+        s.p.prepare()
+        main.removeCallbacks(beside)
+        main.postDelayed(beside, 100)
+    }
+
+    internal fun unspare(id: Int) {
+        main.post { if (spare?.id == id) dropSpare() }
+    }
+
+    private fun picture(p: ExoPlayer, on: Boolean) {
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !on).build()
+    }
+
+    /** Memory for two videos at once. */
+    private fun roomy(a: Context): Boolean {
+        val m = a.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return !m.isLowRamDevice && !ActivityManager.MemoryInfo().also { m.getMemoryInfo(it) }.lowMemory
+    }
+
+    private val beside = object : Runnable {
+        override fun run() {
+            val s = spare ?: return
+            val old = player
+            if (old == null || session == 0) return dropSpare("gone")
+            val now = SystemClock.elapsedRealtime()
+            if (s.next) {
+                val left = if (old.duration == C.TIME_UNSET) Long.MAX_VALUE else old.duration - old.currentPosition
+                s.e.load.hold = old.playbackState != Player.STATE_ENDED && old.totalBufferedDuration < minOf(15_000, left - 1_000)
+                if (now - s.born > if (s.told == 0L && old.isPlaying) 180_000 else 900_000) return dropSpare(if (s.told == 0L) "bad" else "gone")
+                if (s.told == 0L && s.p.playbackState == Player.STATE_READY) offer(s) else main.postDelayed(this, 500)
+                return
+            }
+            if (s.told > 0) { // the page has not taken it
+                if (now - s.told > 2_000) dropSpare() else main.postDelayed(this, 500)
+                return
+            }
+            if (now - s.born > 40_000) return dropSpare("bad")
+            var next = 100L
+            val p = s.p
+            if (p.playbackState == Player.STATE_READY) {
+                if (s.able == 0L) s.able = now
+                val t = old.currentPosition
+                val lead = p.currentPosition - t
+                val left = if (p.duration == C.TIME_UNSET) Long.MAX_VALUE else p.duration - t
+                val rate = old.playbackParameters.speed
+                if (left < 1_000) return dropSpare("bad") // it is shorter than where the viewer is
+                if (!old.isPlaying) { // paused, starved or on its way to another second: it is taken over where it stands
+                    if (abs(lead) <= if (old.playWhenReady) 300 else 40) return offer(s)
+                    p.seekTo(t)
+                } else if (lead < -150 || lead > s.lead * rate + 1_000) {
+                    p.seekTo(minOf(t + (s.lead * rate).toLong(), if (left == Long.MAX_VALUE) left else p.duration - 500))
+                    s.lead = minOf(8_000, s.lead * 17 / 10) // it was late: next time with more to spare
+                } else if (p.totalBufferedDuration >= minOf(4_000, left - 600) || now - s.able > 5_000) {
+                    val wait = (lead / rate).toLong() - 60 // the page's answer takes a moment
+                    if (wait <= 10) return offer(s)
+                    next = minOf(next, wait)
+                }
+            }
+            main.postDelayed(this, next)
+        }
+    }
+
+    private fun offer(s: Spare) {
+        s.told = SystemClock.elapsedRealtime()
+        val f = s.p.videoSize
+        tell(
+            s.id, "ready",
+            status(s.p).put("w", (f.width * f.pixelWidthHeightRatio).roundToInt()).put("h", f.height).put("tracks", tracks(s.p.currentTracks)),
+        )
+        main.postDelayed(beside, 500)
+    }
+
+    private fun tell(id: Int, state: String, data: JSONObject = JSONObject()) {
+        val b = browser ?: return
+        if (!b.isDestroyed) b.evaluateJavascript("window.__mxv&&window.__mxv($id,'spare',${data.put("state", state)})") {}
+    }
+
+    /** [why]: the word for the page, when it waits for one. */
+    private fun dropSpare(why: String? = null) {
+        val s = spare ?: return
+        spare = null
+        load?.short = false
+        main.removeCallbacks(beside)
+        s.ear?.let { s.p.removeListener(it) }
+        if (why != null && (s.told == 0L || s.next)) tell(s.id, why)
+        main.post { // not from inside the player's own word
+            s.p.release()
+            (s.sv?.parent as? ViewGroup)?.removeView(s.sv)
+        }
+    }
+
+    /** The ready one takes the place of what plays: its surface grows over the old one, which goes a moment later. */
+    private fun take(a: MainActivity, s: Spare, o: JSONObject) {
+        val old = player
+        val under = surface
+        spare = null
+        main.removeCallbacks(beside)
+        main.removeCallbacks(again)
+        session = s.id
+        url = s.url
+        asHls = s.hls
+        tries = 0
+        stage = 0
+        frames = -1
+        movedAt = SystemClock.elapsedRealtime()
+        smoothAt = movedAt
+        fit = o.optString("fit").ifEmpty { "default" }
+        part(o.optJSONObject("part"))
+        old?.removeListener(listener)
+        s.ear?.let { s.p.removeListener(it) }
+        old?.volume = 0f
+        val byHand = decoder == MxFfmpegVideo.NAME
+        decoder = s.decoder
+        surface = s.sv ?: under
+        s.e.load.short = false
+        s.e.load.far = 0
+        s.p.volume = o.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
+        s.p.setPlaybackSpeed(o.optDouble("rate", 1.0).toFloat().coerceIn(0.25f, 4f))
+        byPage = true
+        try {
+            own(s.e)
+            s.p.playWhenReady = o.optBoolean("play", true)
+        } finally {
+            byPage = false
+        }
+        old?.playWhenReady = false
+        ready = true
+        if (s.sv == null) { // the decoder changes hands: the last picture stays on the screen till the new one draws
+            old?.release()
+            if (byHand) freshSurface(a) else s.p.setVideoSurfaceView(under)
+            picture(s.p, true)
+        } else {
+            val f = s.p.videoSize
+            vw = f.width
+            vh = f.height
+            par = if (decoder == MxFfmpegVideo.NAME) s.p.videoFormat?.pixelWidthHeightRatio ?: 1f else f.pixelWidthHeightRatio
+            if (par <= 0) par = 1f
+            layout()
+        }
+        surface?.keepScreenOn = s.p.playWhenReady
+        send("tracks", tracks(s.p.currentTracks))
+        main.removeCallbacks(tick)
+        main.post(tick)
+        if (!a.isTvBox) MxSession.open(a, s.p)
+        pipUpdate()
+        if (s.sv != null) main.postDelayed({
+            old?.release()
+            (under?.parent as? ViewGroup)?.removeView(under)
+        }, 150)
     }
 
     // ------------------------------------------------------------------------------------------------ when it stands still
@@ -594,13 +1033,18 @@ object MxPlayer : MxPlayerHook {
             restart(p, true)
             return true
         }
-        val most = if (e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) 2 else 6
-        if (!ready || tries >= most) return false
-        tries++
+        // a phone just woken: the network comes in some seconds, TorrServer opens the release again
+        val woken = doubtAt > 0 && SystemClock.elapsedRealtime() - doubtAt < 60_000
+        val io = e.errorCode in 2000..2999
+        val most = if (e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && !(woken && TORRENT.containsMatchIn(url))) 2 else 6
+        // without a network nothing is counted: it is waited for (doubt() starts it then)
+        val off = io && !MxNet.online
+        if (!off && (!ready && !(woken && io) || tries >= most)) return false
+        if (!off) tries++
         Log.w(TAG, "${e.errorCodeName}: again ($tries)", e)
         send("waiting")
         main.removeCallbacks(again)
-        main.postDelayed(again, tries * 1000L)
+        main.postDelayed(again, if (off) 5_000L else tries * 1000L)
         return true
     }
 
@@ -616,7 +1060,10 @@ object MxPlayer : MxPlayerHook {
         }
     }
 
-    /** Lampa's picture sizes: fit (default), stretch (fill), zoom by 15/34% (s115, s130, v115, v130), else crop. */
+    /**
+     * Lampa's picture sizes: fit (default), stretch (fill), zoom by 15/34% (s115, s130, v115, v130), else crop. Fit and
+     * crop go by the picture, not by the black bars the file has round it.
+     */
     private fun layout() {
         val b = box ?: return
         val sv = surface ?: return
@@ -629,13 +1076,17 @@ object MxPlayer : MxPlayerHook {
         var w = w0 * k
         var h = h0 * k
         when (fit) {
-            "default", "" -> Unit
+            "default", "" -> { val s = minOf(bw / (w * partW), bh / (h * partH)); w *= s; h *= s }
             "fill" -> { w = bw; h = bh }
             "s115" -> { w *= 1.15f; h *= 1.15f }
             "s130" -> { w *= 1.34f; h *= 1.34f }
             "v115" -> { w *= 1.01f; h *= 1.15f }
             "v130" -> { w *= 1.01f; h *= 1.34f }
-            else -> { val s = maxOf(bw / w, bh / h); w *= s; h *= s }
+            else -> { // the bars are measured a line short: a filled screen shows no thread of them
+                val s = maxOf(bw / (w * if (partW < 1) partW - 0.016f else 1f), bh / (h * if (partH < 1) partH - 0.016f else 1f))
+                w *= s
+                h *= s
+            }
         }
         val lp = sv.layoutParams as FrameLayout.LayoutParams
         val nw = w.roundToInt()
@@ -676,6 +1127,7 @@ object MxPlayer : MxPlayerHook {
             val p = player ?: return
             if (session == 0) return
             send("time", status(p))
+            if (p.playbackState == Player.STATE_BUFFERING || p.totalBufferedDuration < 15_000) httpFactory?.cut()
             watch(p)
             main.postDelayed(this, 250)
         }
@@ -908,6 +1360,21 @@ internal object MxVideoJs {
         }
     }
 
+    /** Another link of what plays, loaded beside it: MxPlayer.spare. */
+    @JavascriptInterface
+    fun spare(json: String) {
+        Handler(Looper.getMainLooper()).post {
+            try {
+                MxPlayer.spare(JSONObject(json))
+            } catch (e: Exception) {
+                Log.w("MxPlayer", "spare", e)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun unspare(id: Int) = MxPlayer.unspare(id)
+
     @JavascriptInterface
     fun play(id: Int) = MxPlayer.on(id) { it.play() }
 
@@ -927,6 +1394,12 @@ internal object MxVideoJs {
     fun fit(id: Int, mode: String) = MxPlayer.fit(id, mode)
 
     @JavascriptInterface
+    fun peek(id: Int) = MxPlayer.peek(id)
+
+    @JavascriptInterface
+    fun part(id: Int, w: Double, h: Double, smooth: Boolean) = MxPlayer.part(id, w.toFloat(), h.toFloat(), smooth)
+
+    @JavascriptInterface
     fun audio(id: Int, g: Int, i: Int) = MxPlayer.audio(id, g, i)
 
     @JavascriptInterface
@@ -934,6 +1407,10 @@ internal object MxVideoJs {
 
     @JavascriptInterface
     fun close(id: Int) = MxPlayer.close(id)
+
+    /** The app was taken from memory (or the page's process died) with the player open. Told once. */
+    @JavascriptInterface
+    fun revived(): Boolean = MxPlayer.wasOpen()
 
     @JavascriptInterface
     fun about(json: String) {

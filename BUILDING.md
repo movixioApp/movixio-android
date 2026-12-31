@@ -17,13 +17,14 @@
 2. Сравните с выложенным APK:
 
    ```bash
-   python movixio/compare.py Movixio-Player-1.0.7.apk app/build/outputs/apk/player/release/app-player-release-unsigned.apk
+   python movixio/compare.py Movixio-Player-1.0.8.apk app/build/outputs/apk/player/release/app-player-release-unsigned.apk
    ```
 
-Скрипт сравнивает все файлы внутри APK, кроме подписи. Отличаться может только `assets/dexopt/baseline.profm`: это служебный файл для ускорения запуска, кода в нём нет. Выпуск 1.0.7 проверен: все 1926 файлов совпали.
+Скрипт сравнивает все файлы внутри APK, кроме подписи. Отличаться может только `assets/dexopt/baseline.profm`: это служебный файл для ускорения запуска, кода в нём нет. Выпуск 1.0.8 проверен: все 1926 файлов совпали.
 
 | Версия | SHA-256 |
 | --- | --- |
+| 1.0.8 | `f7d8a77259400f765777319d189ca5df3457de9ac3c8e291e37e70fca5773a04` |
 | 1.0.7 | `3e3a617f40112432e104875d2db3fdeb86e5fe2d92da6f9ba21f9f7cf6cc4450` |
 | 1.0.6 | `a43967218c2d9cf2f0da34b1bd179826f6e9382a5b540b00c2afdd088187f988` |
 | 1.0.5 | `13015375d17074971620a29fedc8e54f7598b490a63168fdbffe045023668e96` |
