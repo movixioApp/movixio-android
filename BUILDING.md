@@ -17,13 +17,14 @@
 2. Сравните с выложенным APK:
 
    ```bash
-   python movixio/compare.py Movixio-Player-1.0.8.apk app/build/outputs/apk/player/release/app-player-release-unsigned.apk
+   python movixio/compare.py Movixio-Player-1.0.9.apk app/build/outputs/apk/player/release/app-player-release-unsigned.apk
    ```
 
-Скрипт сравнивает все файлы внутри APK, кроме подписи. Отличаться может только `assets/dexopt/baseline.profm`: это служебный файл для ускорения запуска, кода в нём нет. Выпуск 1.0.8 проверен: все 1926 файлов совпали. Он собран из коммита [6277f47](https://github.com/movixioApp/movixio-android/commit/6277f47238892f0819c528cd28f78f90405b43b6): возьмите код оттуда. Позже обновились таблицы языков (`be.js`, `en.js` и `uk.js` в `assets/mx`), в сборке из свежего кода отличаются и они.
+Скрипт сравнивает все файлы внутри APK, кроме подписи. Отличаться может только `assets/dexopt/baseline.profm`: это служебный файл для ускорения запуска, кода в нём нет. Выпуск 1.0.9 проверен: все 1926 файлов совпали. Он собран из коммита [03c9030](https://github.com/movixioApp/movixio-android/commit/03c90309b088d735f0d69fed2f02fce297aa6375). Если сборка из свежего кода отличается, возьмите код оттуда.
 
 | Версия | SHA-256 |
 | --- | --- |
+| 1.0.9 | `5512891dd22ae1e30cdd3e3fb7538fa712b33e171b40eac64c0013965e348b9d` |
 | 1.0.8 | `f7d8a77259400f765777319d189ca5df3457de9ac3c8e291e37e70fca5773a04` |
 | 1.0.7 | `3e3a617f40112432e104875d2db3fdeb86e5fe2d92da6f9ba21f9f7cf6cc4450` |
 | 1.0.6 | `a43967218c2d9cf2f0da34b1bd179826f6e9382a5b540b00c2afdd088187f988` |
