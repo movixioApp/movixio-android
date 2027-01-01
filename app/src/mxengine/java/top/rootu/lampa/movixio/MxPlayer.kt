@@ -35,6 +35,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.webkit.JavascriptInterface
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -110,6 +111,9 @@ object MxPlayer : MxPlayerHook {
     private var fit = "default"
     private var partW = 1f       // the share of the frame that is picture: the rest is black bars of the file (peek)
     private var partH = 1f
+    private var zoom = 0f        // the viewer's own size, the whole frame inside the screen being 1; 0: by `fit`
+    private var moveX = 0f       // and how far the picture is moved, in shares of the screen
+    private var moveY = 0f
     private var vw = 0
     private var vh = 0
     private var par = 1f
@@ -279,6 +283,7 @@ object MxPlayer : MxPlayerHook {
         par = 1f
         fit = o.optString("fit").ifEmpty { "default" }
         part(o.optJSONObject("part"))
+        zoom(o.optJSONObject("zoom"))
         show(a)
         // FFmpeg drew on this surface by hand: the phone's decoder can't have it any more
         if (decoder == MxFfmpegVideo.NAME) freshSurface(a)
@@ -352,6 +357,46 @@ object MxPlayer : MxPlayerHook {
                     val k = it.animatedValue as Float
                     partW = w0 + (w1 - w0) * k
                     partH = h0 + (h1 - h0) * k
+                    layout()
+                }
+                start()
+            }
+        }
+    }
+
+    private var zooming: ValueAnimator? = null
+
+    private fun zoom(o: JSONObject?) {
+        zooming?.cancel()
+        zooming = null
+        zoomTo(o?.optDouble("z", 0.0)?.toFloat() ?: 0f, o?.optDouble("x", 0.0)?.toFloat() ?: 0f, o?.optDouble("y", 0.0)?.toFloat() ?: 0f)
+    }
+
+    private fun zoomTo(z: Float, x: Float, y: Float) {
+        zoom = if (z > 0f) z.coerceIn(0.5f, 8f) else 0f
+        moveX = if (z > 0f) x.coerceIn(-4f, 4f) else 0f
+        moveY = if (z > 0f) y.coerceIn(-4f, 4f) else 0f
+    }
+
+    /** The picture follows two fingers or a remote's arrows (player-ui's lampa/bars.ts); z 0: back to `fit`, at once. */
+    internal fun zoom(id: Int, z: Float, x: Float, y: Float, ms: Long) {
+        main.post {
+            if (id != session || (zooming == null && z == zoom && x == moveX && y == moveY)) return@post
+            zooming?.cancel()
+            zooming = null
+            val z0 = zoom
+            val x0 = moveX
+            val y0 = moveY
+            if (ms <= 0 || z <= 0f || z0 <= 0f) {
+                zoomTo(z, x, y)
+                return@post layout()
+            }
+            zooming = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = ms
+                interpolator = DecelerateInterpolator(2f)
+                addUpdateListener {
+                    val k = it.animatedValue as Float
+                    zoomTo(z0 + (z - z0) * k, x0 + (x - x0) * k, y0 + (y - y0) * k)
                     layout()
                 }
                 start()
@@ -905,6 +950,7 @@ object MxPlayer : MxPlayerHook {
         smoothAt = movedAt
         fit = o.optString("fit").ifEmpty { "default" }
         part(o.optJSONObject("part"))
+        zoom(o.optJSONObject("zoom"))
         old?.removeListener(listener)
         s.ear?.let { s.p.removeListener(it) }
         old?.volume = 0f
@@ -1075,7 +1121,14 @@ object MxPlayer : MxPlayerHook {
         val k = minOf(bw / w0, bh / h0)
         var w = w0 * k
         var h = h0 * k
-        when (fit) {
+        // from Android 7 on a surface is scaled and moved with its view: no new layout for every step of the fingers
+        val own = zoom > 0
+        val byView = own && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+        if (own && !byView) {
+            w *= zoom
+            h *= zoom
+        }
+        if (!own) when (fit) {
             "default", "" -> { val s = minOf(bw / (w * partW), bh / (h * partH)); w *= s; h *= s }
             "fill" -> { w = bw; h = bh }
             "s115" -> { w *= 1.15f; h *= 1.15f }
@@ -1088,6 +1141,10 @@ object MxPlayer : MxPlayerHook {
                 h *= s
             }
         }
+        sv.scaleX = if (byView) zoom else 1f
+        sv.scaleY = sv.scaleX
+        sv.translationX = if (own) moveX * bw else 0f
+        sv.translationY = if (own) moveY * bh else 0f
         val lp = sv.layoutParams as FrameLayout.LayoutParams
         val nw = w.roundToInt()
         val nh = h.roundToInt()
@@ -1398,6 +1455,9 @@ internal object MxVideoJs {
 
     @JavascriptInterface
     fun part(id: Int, w: Double, h: Double, smooth: Boolean) = MxPlayer.part(id, w.toFloat(), h.toFloat(), smooth)
+
+    @JavascriptInterface
+    fun zoom(id: Int, z: Double, x: Double, y: Double, ms: Int) = MxPlayer.zoom(id, z.toFloat(), x.toFloat(), y.toFloat(), ms.toLong())
 
     @JavascriptInterface
     fun audio(id: Int, g: Int, i: Int) = MxPlayer.audio(id, g, i)
